@@ -1,1 +1,490 @@
 
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skyline Cities Mobile 3D</title>
+
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  overflow: hidden;
+  font-family: Arial, sans-serif;
+  background: #101820;
+  color: white;
+}
+#game { position: fixed; inset: 0; }
+canvas { display: block; }
+#top {
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+}
+.panel {
+  background: #17252bee;
+  border: 1px solid #536777;
+  padding: 10px;
+  border-radius: 10px;
+  pointer-events: auto;
+}
+#tools {
+  position: fixed;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  width: min(96%, 650px);
+}
+button {
+  background: #294b61;
+  color: white;
+  border: 1px solid #64849a;
+  border-radius: 8px;
+  padding: 11px 13px;
+  cursor: pointer;
+  font-weight: bold;
+}
+button.active { background: #18875c; }
+button:active { transform: scale(.96); }
+#message {
+  position: fixed;
+  bottom: 95px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #17252bee;
+  padding: 9px 14px;
+  border-radius: 8px;
+  pointer-events: none;
+  text-align: center;
+}
+#help {
+  position: fixed;
+  top: 75px;
+  left: 10px;
+  max-width: 230px;
+  font-size: 12px;
+  color: #d6e4ed;
+  pointer-events: none;
+}
+@media(max-width:600px) {
+  #top { font-size: 12px; }
+  button { padding: 10px; font-size: 11px; }
+  #help { max-width: 155px; }
+}
+</style>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+
+<body>
+<div id="game"></div>
+
+<div id="top">
+  <div class="panel">
+    <strong>🏙️ SKYLINE CITIES</strong><br>
+    <span id="population">Habitantes: 0</span>
+  </div>
+  <div class="panel">
+    💰 <span id="money">250.000</span> €<br>
+    <span id="buildings">Edificios: 0</span>
+  </div>
+</div>
+
+<div id="help" class="panel">
+  Arrastra para girar la cámara.<br>
+  Usa la rueda o dos dedos para zoom.<br>
+  Toca el terreno para construir.
+</div>
+
+<div id="message">Bienvenido a tu nueva ciudad.</div>
+
+<div id="tools">
+  <button class="active" data-tool="select">👆 Seleccionar</button>
+  <button data-tool="house">🏠 Vivienda</button>
+  <button data-tool="office">🏢 Oficina</button>
+  <button data-tool="factory">🏭 Fábrica</button>
+  <button data-tool="road">🛣️ Carretera</button>
+  <button id="save">💾 Guardar</button>
+  <button id="load">📂 Cargar</button>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from
+'three/addons/controls/OrbitControls.js';
+
+const container = document.getElementById('game');
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9bc7dc);
+scene.fog = new THREE.Fog(0x9bc7dc, 100, 280);
+
+const camera = new THREE.PerspectiveCamera(
+  55, innerWidth / innerHeight, 0.1, 1000
+);
+camera.position.set(45, 55, 55);
+
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  powerPreference: 'high-performance'
+});
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+container.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(
+  camera, renderer.domElement
+);
+controls.enableDamping = true;
+controls.maxPolarAngle = Math.PI / 2.05;
+controls.target.set(0, 0, 0);
+controls.maxDistance = 150;
+controls.minDistance = 12;
+
+scene.add(new THREE.HemisphereLight(
+  0xffffff, 0x52654b, 2
+));
+
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(40, 80, 30);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+scene.add(sun);
+
+const terrain = new THREE.Mesh(
+  new THREE.PlaneGeometry(200, 200),
+  new THREE.MeshStandardMaterial({ color: 0x719b61 })
+);
+terrain.rotation.x = -Math.PI / 2;
+terrain.receiveShadow = true;
+scene.add(terrain);
+
+const grid = new THREE.GridHelper(
+  200, 100, 0x526c49, 0x8eaa7a
+);
+grid.position.y = 0.03;
+scene.add(grid);
+
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+
+let tool = 'select';
+let money = 250000;
+let population = 0;
+let buildingCount = 0;
+let roadStart = null;
+
+const objects = [];
+const roads = [];
+
+const costs = {
+  house: 5000,
+  office: 12000,
+  factory: 18000,
+  road: 1000
+};
+
+const colors = {
+  house: 0xe7d2a5,
+  office: 0x719dbb,
+  factory: 0x929292
+};
+
+function message(text) {
+  document.getElementById('message').textContent = text;
+}
+
+function updateUI() {
+  document.getElementById('money').textContent =
+    Math.floor(money).toLocaleString('es-ES');
+
+  document.getElementById('population').textContent =
+    'Habitantes: ' + population.toLocaleString('es-ES');
+
+  document.getElementById('buildings').textContent =
+    'Edificios: ' + buildingCount;
+}
+
+function snap(value) {
+  return Math.round(value / 4) * 4;
+}
+
+function createBuilding(type, x, z) {
+  const cost = costs[type];
+
+  if (money < cost) {
+    message('No tienes suficiente dinero.');
+    return;
+  }
+
+  const height = type === 'house' ? 7 :
+                 type === 'office' ? 18 : 12;
+
+  const geometry = new THREE.BoxGeometry(
+    7, height, 7
+  );
+
+  const material = new THREE.MeshStandardMaterial({
+    color: colors[type],
+    roughness: 0.7
+  });
+
+  const building = new THREE.Mesh(geometry, material);
+  building.position.set(x, height / 2, z);
+  building.castShadow = true;
+  building.receiveShadow = true;
+  building.userData.type = type;
+
+  scene.add(building);
+
+  // Tejado
+  const roof = new THREE.Mesh(
+    new THREE.BoxGeometry(7.2, 0.5, 7.2),
+    new THREE.MeshStandardMaterial({ color: 0x454545 })
+  );
+  roof.position.set(x, height + 0.25, z);
+  scene.add(roof);
+
+  objects.push({
+    type, x, z, height
+  });
+
+  money -= cost;
+  buildingCount++;
+
+  if (type === 'house') population += 20;
+  if (type === 'office') population += 10;
+
+  updateUI();
+  message('Edificio construido.');
+}
+
+function createRoad(a, b) {
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const length = Math.hypot(dx, dz);
+
+  if (length < 2) return;
+
+  const cost = Math.ceil(length * costs.road);
+
+  if (money < cost) {
+    message('Dinero insuficiente para construir.');
+    return;
+  }
+
+  const road = new THREE.Mesh(
+    new THREE.BoxGeometry(7, 0.18, length),
+    new THREE.MeshStandardMaterial({
+      color: 0x30343a,
+      roughness: 1
+    })
+  );
+
+  road.position.set(
+    (a.x + b.x) / 2,
+    0.12,
+    (a.z + b.z) / 2
+  );
+
+  road.rotation.y = Math.atan2(dx, dz);
+  road.receiveShadow = true;
+
+  scene.add(road);
+
+  roads.push({
+    ax: a.x, az: a.z,
+    bx: b.x, bz: b.z
+  });
+
+  money -= cost;
+  updateUI();
+  message('Carretera construida.');
+}
+
+function screenToWorld(event) {
+  const rect = renderer.domElement.getBoundingClientRect();
+
+  pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+
+  raycaster.setFromCamera(pointer, camera);
+
+  const hits = raycaster.intersectObject(terrain);
+
+  if (!hits.length) return null;
+
+  const point = hits[0].point;
+
+  return {
+    x: snap(point.x),
+    z: snap(point.z)
+  };
+}
+
+let pointerDown = null;
+
+renderer.domElement.addEventListener('pointerdown', e => {
+  pointerDown = {
+    x: e.clientX,
+    y: e.clientY
+  };
+});
+
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!pointerDown) return;
+
+  const movement = Math.hypot(
+    e.clientX - pointerDown.x,
+    e.clientY - pointerDown.y
+  );
+
+  pointerDown = null;
+
+  if (movement > 6) return;
+
+  const point = screenToWorld(e);
+  if (!point) return;
+
+  if (tool === 'house' || tool === 'office' ||
+      tool === 'factory') {
+    createBuilding(tool, point.x, point.z);
+  }
+
+  if (tool === 'road') {
+    if (!roadStart) {
+      roadStart = point;
+      message('Ahora selecciona el final de la carretera.');
+    } else {
+      createRoad(roadStart, point);
+      roadStart = null;
+    }
+  }
+});
+
+document.querySelectorAll('[data-tool]').forEach(button => {
+  button.addEventListener('click', () => {
+    tool = button.dataset.tool;
+    roadStart = null;
+
+    document.querySelectorAll('[data-tool]').forEach(b =>
+      b.classList.remove('active')
+    );
+
+    button.classList.add('active');
+    message('Herramienta: ' + button.textContent);
+  });
+});
+
+function saveGame() {
+  const data = {
+    money, population, buildingCount,
+    objects, roads
+  };
+
+  localStorage.setItem(
+    'skyline_city_save',
+    JSON.stringify(data)
+  );
+
+  message('Ciudad guardada en este navegador.');
+}
+
+function loadGame() {
+  const raw = localStorage.getItem('skyline_city_save');
+
+  if (!raw) {
+    message('No hay ninguna partida guardada.');
+    return;
+  }
+
+  const data = JSON.parse(raw);
+
+  // Limpiar ciudad anterior
+  for (const item of [...objects]) {
+    // Se reconstruye la ciudad desde sus datos.
+  }
+
+  objects.forEach(item => {
+    scene.children
+      .filter(o => o.userData.type === item.type &&
+        o.position.x === item.x &&
+        o.position.z === item.z)
+      .forEach(o => scene.remove(o));
+  });
+
+  objects.length = 0;
+
+  scene.children
+    .filter(o => o.userData.type)
+    .forEach(o => scene.remove(o));
+
+  roads.forEach(() => {});
+  scene.children
+    .filter(o => o.userData.isRoad)
+    .forEach(o => scene.remove(o));
+
+  roads.length = 0;
+
+  money = data.money;
+  population = 0;
+  buildingCount = 0;
+
+  data.objects.forEach(item => {
+    createBuilding(item.type, item.x, item.z);
+  });
+
+  data.roads.forEach(r => {
+    createRoad(
+      {x:r.ax,z:r.az},
+      {x:r.bx,z:r.bz}
+    );
+  });
+
+  // Restaurar presupuesto exacto.
+  money = data.money;
+  updateUI();
+  message('Ciudad cargada.');
+}
+
+document.getElementById('save').onclick = saveGame;
+document.getElementById('load').onclick = loadGame;
+
+window.addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+updateUI();
+animate();
+
+</script>
+</body>
+</html>
+
